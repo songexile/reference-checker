@@ -123,6 +123,80 @@ int main() {
         check("mono sine: low-mid-high width", t.averageWidth()[1], 0.0, 0.01);
     }
 
+    std::printf("\n--- response time (how far the live display lags the music) ---\n");
+    {
+        // Play signal A for 4 s, switch to signal B, then step through in 10 ms blocks and
+        // report how long each live readout takes to reach the new value.
+        const double sr = 48000.0;
+        const int block = 480;
+        auto sine = [&](double hz, double amp, size_t i) { return static_cast<float>(amp * std::sin(2 * kPi * hz * i / sr)); };
+
+        rc::TonalAnalyser t;
+        t.prepare(sr);
+        rc::LoudnessMeter m;
+        m.prepare(sr);
+        rc::StereoMeter s;
+        s.prepare(sr);
+
+        std::vector<float> l(block), r(block);
+        size_t n = 0;
+        for (int b = 0; b < 400; ++b) {
+            for (int k = 0; k < block; ++k, ++n) l[k] = r[k] = sine(100.0, 0.25, n);  // low, mono, ~6 dB quieter
+            t.process(l.data(), r.data(), block);
+            m.process(l.data(), r.data(), block);
+            s.process(l.data(), r.data(), block);
+        }
+        double tonalMs = -1, momentaryMs = -1, stereoMs = -1;
+        for (int b = 1; b <= 1000 && (tonalMs < 0 || momentaryMs < 0 || stereoMs < 0); ++b) {
+            for (int k = 0; k < block; ++k, ++n) {
+                l[k] = sine(5000.0, 0.5, n);  // high, out of phase (same tonal share swing as a real EQ change)
+                r[k] = -l[k];
+            }
+            t.process(l.data(), r.data(), block);
+            m.process(l.data(), r.data(), block);
+            s.process(l.data(), r.data(), block);
+            const double ms = b * 10.0;
+            if (tonalMs < 0 && t.liveBalance()[24] > -1.0f) tonalMs = ms;  // 5 kHz band holds ~80% of the energy
+            if (momentaryMs < 0 && m.momentary() > -3.0 - 1.0) momentaryMs = ms;  // 0.5 sine -> about -3 LUFS
+            if (stereoMs < 0 && s.correlation() < -0.9f) stereoMs = ms;
+        }
+        std::printf("     tonal balance: %.0f ms, momentary loudness: %.0f ms, correlation: %.0f ms\n",
+                    tonalMs, momentaryMs, stereoMs);
+        check("tonal balance follows a change in < 600 ms", tonalMs > 0 && tonalMs < 600 ? 0.0 : tonalMs, 0.0, 0.01);
+        check("momentary loudness follows in < 450 ms", momentaryMs > 0 && momentaryMs < 450 ? 0.0 : momentaryMs, 0.0, 0.01);
+        check("correlation follows in < 450 ms", stereoMs > 0 && stereoMs < 450 ? 0.0 : stereoMs, 0.0, 0.01);
+    }
+
+    std::printf("\n--- update rate and cost ---\n");
+    for (double sr : {44100.0, 48000.0, 96000.0}) {
+        rc::Analyser a;
+        a.prepare(sr);
+        const int seconds = 10;
+        std::vector<float> l(static_cast<size_t>(sr)), r(static_cast<size_t>(sr));
+        for (size_t i = 0; i < l.size(); ++i) {
+            l[i] = static_cast<float>(0.3 * std::sin(2 * kPi * 220.0 * i / sr));
+            r[i] = static_cast<float>(0.3 * std::sin(2 * kPi * 330.0 * i / sr));
+        }
+        rc::TonalAnalyser t;
+        t.prepare(sr);
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+        for (int s = 0; s < seconds; ++s) {
+            a.push(l.data(), r.data(), static_cast<int>(l.size()));
+            a.process();
+            t.process(l.data(), r.data(), static_cast<int>(l.size()));
+        }
+        const double ms = juce::Time::getMillisecondCounterHiRes() - start;
+        const double updatesPerSecond = static_cast<double>(t.getFramesAnalysed()) / seconds;
+        char name[96];
+        std::snprintf(name, sizeof(name), "%.0f Hz: tonal updates per second", sr);
+        check(name, updatesPerSecond, 23.0, 3.0);
+        // The full analyser (loudness + stereo + tonal) for one signal, as % of one core.
+        std::snprintf(name, sizeof(name), "%.0f Hz: analysis CPU %% of one core (< 5)", sr);
+        const double cpu = 100.0 * (ms / 2.0) / (seconds * 1000.0);  // halve: tonal ran twice
+        check(name, cpu < 5.0 ? 0.0 : cpu, 0.0, 0.01);
+        std::printf("     (%.2f%% of one core)\n", cpu);
+    }
+
     std::printf("\n%s (%d failure%s)\n", failures ? "FAILED" : "ALL PASSED", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }

@@ -202,7 +202,7 @@ static double toDb(double x) { return x > 1e-10 ? 20.0 * std::log10(x) : -200.0;
 
 // Alternates the app's session volume between 1.0 and a test level every 250 ms for 12 s
 // and compares captured energy, to learn whether SetMasterVolume is a linear amplitude scale.
-static int volumeTest(const std::wstring& target) {
+static int volumeTest(const std::wstring& target, bool stealth) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
     auto procs = snapshotProcesses();
     DWORD pid = iswdigit(target[0]) ? static_cast<DWORD>(_wtoi(target.c_str())) : findRootPid(procs, target);
@@ -221,10 +221,13 @@ static int volumeTest(const std::wstring& target) {
     client->GetService(IID_PPV_ARGS(&capture));
     client->Start();
 
-    const float levels[] = {0.5f, 0.25f, 0.1f};
+    const std::vector<float> levels = stealth ? std::vector<float>{1e-3f, 1e-4f, 1e-5f, 1e-6f}
+                                              : std::vector<float>{0.5f, 0.25f, 0.1f};
     for (float testLevel : levels) {
         double energy[2] = {0, 0};
         unsigned long long count[2] = {0, 0};
+        // Precision check at the test level: is the stream still float, or quantised to 16/24-bit?
+        unsigned long long zeros = 0, offGrid16 = 0, offGrid24 = 0, lowSamples = 0, silentPackets = 0;
         for (int step = 0; step < 32 && !g_stop; ++step) {
             int which = step & 1;  // 0 = full volume, 1 = test level
             setSessions(sessions, false, which ? testLevel : 1.0f);
@@ -238,9 +241,19 @@ static int volumeTest(const std::wstring& target) {
                     DWORD flags;
                     capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
                     bool settled = GetTickCount() - stepStart > 60;  // skip the volume ramp
+                    if (settled && (flags & AUDCLNT_BUFFERFLAGS_SILENT) && which) ++silentPackets;
                     if (settled && !(flags & AUDCLNT_BUFFERFLAGS_SILENT)) {
                         const float* s = reinterpret_cast<const float*>(data);
-                        for (UINT32 i = 0; i < frames * 2; ++i) energy[which] += double(s[i]) * s[i];
+                        for (UINT32 i = 0; i < frames * 2; ++i) {
+                            energy[which] += double(s[i]) * s[i];
+                            if (which) {
+                                ++lowSamples;
+                                if (s[i] == 0.0f) ++zeros;
+                                const double q16 = double(s[i]) * 32768.0, q24 = double(s[i]) * 8388608.0;
+                                if (q16 != std::floor(q16)) ++offGrid16;
+                                if (q24 != std::floor(q24)) ++offGrid24;
+                            }
+                        }
                         count[which] += frames * 2;
                     }
                     capture->ReleaseBuffer(frames);
@@ -248,8 +261,13 @@ static int volumeTest(const std::wstring& target) {
             }
         }
         double ratioDb = 10.0 * std::log10((energy[1] / count[1]) / (energy[0] / count[0]));
-        std::printf("level %.2f: measured %6.2f dB, linear amplitude predicts %6.2f dB\n", testLevel, ratioDb,
+        std::printf("level %g: measured %7.2f dB, linear predicts %7.2f dB", testLevel, ratioDb,
                     20.0 * std::log10(testLevel));
+        if (lowSamples)
+            std::printf("  | zeros %5.1f%%  finer than 16-bit %5.1f%%  finer than 24-bit %5.1f%%  silent pkts %llu",
+                        100.0 * zeros / lowSamples, 100.0 * offGrid16 / lowSamples, 100.0 * offGrid24 / lowSamples,
+                        silentPackets);
+        std::printf("\n");
     }
     client->Stop();
     restoreSessions(sessions);
@@ -268,7 +286,8 @@ int wmain(int argc, wchar_t** argv) {
     for (int i = 2; i < argc; ++i) {
         if (!wcscmp(argv[i], L"--seconds") && i + 1 < argc) seconds = _wtof(argv[++i]);
         else if (!wcscmp(argv[i], L"--mute-test")) muteTest = true;
-        else if (!wcscmp(argv[i], L"--vol-test")) return volumeTest(argv[1]);
+        else if (!wcscmp(argv[i], L"--vol-test")) return volumeTest(argv[1], false);
+        else if (!wcscmp(argv[i], L"--stealth-test")) return volumeTest(argv[1], true);
         else if (!wcscmp(argv[i], L"--restore")) {
             // Unmute the app and put its session volume back to 100%.
             if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;

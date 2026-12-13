@@ -12,6 +12,8 @@ const std::array<float, TonalAnalyser::numBands> TonalAnalyser::bandCentres{
 
 namespace {
 constexpr double kSilencePower = 1e-9;  // per-bin-sum threshold below which a frame is ignored
+constexpr double kLiveSeconds = 0.25;   // time constant of the live tonal curve and range widths
+constexpr double kStereoSeconds = 0.15; // time constant of live correlation and width
 
 float toDb(double power, double total) {
     return (power > 0 && total > 0) ? static_cast<float>(10.0 * std::log10(power / total)) : -100.0f;
@@ -25,7 +27,8 @@ void TonalAnalyser::prepare(double sr) {
     // ~0.34 s frames regardless of sample rate, so low bands get enough resolution.
     fftOrder = 14 + std::max(0, static_cast<int>(std::ceil(std::log2(sampleRate / 48000.0) - 0.01)));
     fftSize = 1 << fftOrder;
-    hopSize = fftSize / 2;
+    // 87.5% overlap: ~23 updates/s at any sample rate, so the display moves smoothly.
+    hopSize = fftSize / 8;
     fft = std::make_unique<juce::dsp::FFT>(fftOrder);
 
     window.resize(static_cast<size_t>(fftSize));
@@ -34,6 +37,8 @@ void TonalAnalyser::prepare(double sr) {
     midInput.assign(static_cast<size_t>(fftSize), 0.0f);
     sideInput.assign(static_cast<size_t>(fftSize), 0.0f);
     fftBuffer.assign(static_cast<size_t>(fftSize * 2), 0.0f);
+    midPower.assign(static_cast<size_t>(fftSize / 2 + 1), 0.0f);
+    sidePower.assign(static_cast<size_t>(fftSize / 2 + 1), 0.0f);
 
     const double binWidth = sampleRate / fftSize;
     const int maxBin = fftSize / 2;
@@ -57,7 +62,9 @@ void TonalAnalyser::prepare(double sr) {
         widthEdges[static_cast<size_t>(i)] = std::clamp(static_cast<int>(std::lround(edgesHz[i] / binWidth)), 1, maxBin + 1);
 
     const double hopSeconds = hopSize / sampleRate;
-    liveAlpha = 1.0 - std::exp(-hopSeconds / 3.0);
+    // Live curve follows the music closely: the 0.34 s FFT frame already smooths it, so only a
+    // short extra average is needed. (The old 3 s average lagged the music by over 2 s.)
+    liveAlpha = 1.0 - std::exp(-hopSeconds / kLiveSeconds);
     reset();
 }
 
@@ -95,7 +102,6 @@ void TonalAnalyser::process(const float* left, const float* right, int numSample
 
 void TonalAnalyser::analyseFrame() {
     const int numBins = fftSize / 2 + 1;
-    std::vector<float> midPower(static_cast<size_t>(numBins)), sidePower(static_cast<size_t>(numBins));
 
     auto spectrum = [&](const std::vector<float>& input, std::vector<float>& out) {
         std::fill(fftBuffer.begin(), fftBuffer.end(), 0.0f);
@@ -187,7 +193,7 @@ std::array<float, TonalAnalyser::numWidthRanges> TonalAnalyser::averageWidth() c
 // ============================================================ StereoMeter
 
 void StereoMeter::prepare(double sampleRate) {
-    coeff = std::exp(-1.0 / (0.3 * sampleRate));
+    coeff = std::exp(-1.0 / (kStereoSeconds * sampleRate));
     reset();
 }
 

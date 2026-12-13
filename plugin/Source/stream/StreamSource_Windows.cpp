@@ -255,6 +255,10 @@ struct StreamSource::Impl : public juce::Thread {
         }
     };
 
+    // -120 dB: inaudible, yet Windows still passes the audio to the capture as exact floats
+    // (verified down to 1e-6 with prototypes/capture-probe --stealth-test).
+    static constexpr float hiddenLevel = 1.0e-6f;
+
     std::vector<ManagedSession> sessions;
     SessionJournal journal;
     AppliedState applied;
@@ -415,27 +419,29 @@ struct StreamSource::Impl : public juce::Thread {
             s.volume->SetMasterVolume(s.originalLevel, nullptr);
         } else {
             s.volume->SetMasterVolume(state.level, nullptr);
-            s.volume->SetMute(state.mute, nullptr);
+            s.volume->SetMute(FALSE, nullptr);
         }
     }
 
     void applyState() {
         AppliedState wanted;
         wanted.engaged = engaged.load();
-        wanted.mute = !audible.load();
-        wanted.level = juce::jlimit(0.0f, 1.0f, juce::Decibels::decibelsToGain(gainDb.load(), -100.0f));
+        // Never mute: muting also silences the capture. While A is selected the app is
+        // turned down to an inaudible level instead, and the capture is scaled back up.
+        wanted.mute = false;
+        wanted.level = audible.load()
+                           ? juce::jlimit(hiddenLevel, 1.0f, juce::Decibels::decibelsToGain(gainDb.load(), -100.0f))
+                           : hiddenLevel;
 
         if (hasApplied && !(wanted != applied)) return;
 
-        const bool becameAudible = wanted.engaged && !wanted.mute && (!hasApplied || applied.mute || !applied.engaged);
-        const bool levelChanged = hasApplied && wanted.level != applied.level;
         for (auto& s : sessions) applyTo(s, wanted);
         applied = wanted;
         hasApplied = true;
 
-        // Windows ramps session changes; skip captured audio until it settles so the
-        // analysis doesn't see the fade.
-        if (becameAudible || levelChanged) settleUntilMs = juce::Time::getMillisecondCounter() + 150;
+        // Windows ramps session volume changes; skip captured audio until the ramp is over
+        // so the compensation (1 / level) is right for every sample delivered.
+        settleUntilMs = juce::Time::getMillisecondCounter() + 150;
     }
 
     void drainCapture() {
@@ -462,13 +468,14 @@ struct StreamSource::Impl : public juce::Thread {
             capture->ReleaseBuffer(frames);
 
             const auto now = juce::Time::getMillisecondCounter();
-            if (peak > 1.0e-5f) lastAudioMs = now;
+            const bool deliver = hasApplied && applied.engaged && now >= settleUntilMs;
+            if (!deliver) continue;
 
-            const bool deliver = hasApplied && applied.engaged && !applied.mute && applied.level > 0.0f &&
-                                 juce::Time::getMillisecondCounter() >= settleUntilMs;
-            if (deliver && callback) {
-                // Undo the session gain so analysis sees the app's level at 100%.
-                const float compensation = 1.0f / applied.level;
+            // Undo the session gain so analysis sees the app's level at 100%.
+            const float compensation = 1.0f / applied.level;
+            if (peak * compensation > 1.0e-5f) lastAudioMs = now;
+
+            if (callback) {
                 juce::FloatVectorOperations::multiply(left.data(), compensation, n);
                 juce::FloatVectorOperations::multiply(right.data(), compensation, n);
                 callback(left.data(), right.data(), n);

@@ -62,6 +62,15 @@ private:
     juce::Rectangle<float> graphArea() const;
     juce::Rectangle<float> diffArea() const;
     DisplayData data;
+
+    // Curves as drawn: eased toward the latest analysis each frame so motion is smooth.
+    using Bands = std::array<float, TonalAnalyser::numBands>;
+    struct ShownCurve {
+        Bands values{};
+        bool valid = false;
+        void update(bool hasData, const Bands& target);
+    };
+    ShownCurve shownMix, shownRef;
     juce::TextButton liveButton{"Live"}, averageButton{"Average"};
 };
 

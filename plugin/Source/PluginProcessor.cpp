@@ -96,7 +96,7 @@ void ReferenceCheckerProcessor::AnalysisThread::run() {
     while (!threadShouldExit()) {
         owner.mixAnalyser.process();
         owner.refAnalyser.process();
-        wait(30);
+        wait(15);
     }
 }
 

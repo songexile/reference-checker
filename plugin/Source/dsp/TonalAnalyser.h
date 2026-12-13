@@ -22,6 +22,7 @@ public:
 
     // Band levels in dB relative to the total (live = ~3 s average, average = since reset).
     bool hasData() const noexcept { return framesAnalysed > 0; }
+    long getFramesAnalysed() const noexcept { return framesAnalysed; }
     std::array<float, numBands> liveBalance() const;
     std::array<float, numBands> averageBalance() const;
     // Side energy share per range, 0 (mono) .. 1 (all side); 0.5 = uncorrelated.
@@ -39,7 +40,7 @@ private:
     double sampleRate = 48000.0;
     int fftOrder = 14, fftSize = 1 << 14, hopSize = 1 << 13;
     std::unique_ptr<juce::dsp::FFT> fft;
-    std::vector<float> window, midInput, sideInput, fftBuffer;
+    std::vector<float> window, midInput, sideInput, fftBuffer, midPower, sidePower;
     int inputFill = 0;
 
     std::array<BandBins, numBands> bands{};

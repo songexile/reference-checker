@@ -54,7 +54,7 @@ ReferenceCheckerEditor::ReferenceCheckerEditor(ReferenceCheckerProcessor& p)
     setSize(1000, 660);
     refreshSourceList();
     updateStatus();
-    startTimerHz(30);
+    startTimerHz(60);
 }
 
 ReferenceCheckerEditor::~ReferenceCheckerEditor() {
@@ -193,15 +193,16 @@ void ReferenceCheckerEditor::updateStatus() {
             statusColour = bad;
             break;
         case StreamSource::Status::connected:
-            if (!b) {
-                statusText = name + " muted " + juce::String(juce::CharPointer_UTF8("\xc2\xb7")) + " listening to your mix";
-                statusColour = mix;
-            } else if (stream.isReceivingAudio()) {
-                statusText = "Listening to " + name;
-                statusColour = good;
-            } else {
+            if (!stream.isReceivingAudio()) {
                 statusText = "No audio from " + name + " " + juce::String(juce::CharPointer_UTF8("\xe2\x80\x94")) + " press play";
                 statusColour = warn;
+            } else if (!b) {
+                statusText = "Listening to your mix " + juce::String(juce::CharPointer_UTF8("\xc2\xb7")) + " " + name +
+                             " analysed silently";
+                statusColour = mix;
+            } else {
+                statusText = "Listening to " + name;
+                statusColour = good;
             }
             break;
     }
@@ -209,7 +210,7 @@ void ReferenceCheckerEditor::updateStatus() {
     const auto match = processor.getMatchInfo();
     const bool autoOn = processor.params.getRawParameterValue(ParamIDs::autoMatch)->load() > 0.5f;
     if (!match.valid) {
-        matchText = "Play your mix and the reference (press B) for a few seconds each to measure the match.";
+        matchText = "Play your mix and the reference for a few seconds to measure the match.";
         matchColour = textFaint;
     } else if (match.offsetDb > 0.5f) {
         matchText = "Reference is " + juce::String(match.offsetDb, 1) + " LU quieter than your mix. Turn " + name +
@@ -227,13 +228,13 @@ void ReferenceCheckerEditor::timerCallback() {
     d.mix = processor.getMixSnapshot();
     d.ref = processor.getRefSnapshot();
     d.refGainDb = processor.getReferenceGainDb();
-    d.refLive = processor.getStream().isReceivingAudio() && processor.isReferenceSelected();
+    d.refLive = processor.getStream().isReceivingAudio();  // analysed on A and B alike
     d.showAverage = showAverage;
     loudnessPanel.setData(d);
     stereoPanel.setData(d);
     tonalPanel.setData(d);
 
-    if (++timerTicks % 10 == 0) {
+    if (++timerTicks % 20 == 0) {  // status text and source list: ~3 times a second
         refreshSourceList();
         updateStatus();
         repaint(statusArea);

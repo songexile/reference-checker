@@ -260,8 +260,25 @@ void TonalPanel::resized() {
     liveButton.setBounds(getWidth() - 140, 10, 52, 22);
 }
 
+void TonalPanel::ShownCurve::update(bool hasData, const Bands& target) {
+    if (!hasData) {
+        valid = false;
+        return;
+    }
+    if (!valid) {
+        values = target;
+        valid = true;
+        return;
+    }
+    // Called at 60 Hz: covers ~90% of a change in about 100 ms.
+    constexpr float ease = 0.3f;
+    for (size_t b = 0; b < values.size(); ++b) values[b] += ease * (target[b] - values[b]);
+}
+
 void TonalPanel::setData(const DisplayData& d) {
     data = d;
+    shownMix.update(d.mix.hasTonal, d.showAverage ? d.mix.tonalAverage : d.mix.tonalLive);
+    shownRef.update(d.ref.hasTonal, d.showAverage ? d.ref.tonalAverage : d.ref.tonalLive);
     repaint();
 }
 
@@ -323,12 +340,11 @@ void TonalPanel::paint(juce::Graphics& g) {
                    juce::Justification::centredRight);
     }
 
-    const bool avg = data.showAverage;
     const auto& centres = TonalAnalyser::bandCentres;
 
-    auto drawCurve = [&](const AnalysisSnapshot& s, juce::Colour c) {
-        if (!s.hasTonal) return;
-        const auto& bands = avg ? s.tonalAverage : s.tonalLive;
+    auto drawCurve = [&](const ShownCurve& curve, juce::Colour c) {
+        if (!curve.valid) return;
+        const auto& bands = curve.values;
         juce::Path p;
         for (size_t b = 0; b < bands.size(); ++b) {
             const juce::Point<float> pt{xFor(centres[b]), yFor(bands[b])};
@@ -344,10 +360,10 @@ void TonalPanel::paint(juce::Graphics& g) {
         g.setColour(c);
         g.strokePath(p, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     };
-    drawCurve(data.ref, data.refLive ? reference : reference.withAlpha(0.5f));
-    drawCurve(data.mix, mix);
+    drawCurve(shownRef, data.refLive ? reference : reference.withAlpha(0.5f));
+    drawCurve(shownMix, mix);
 
-    if (!data.mix.hasTonal && !data.ref.hasTonal) {
+    if (!shownMix.valid && !shownRef.valid) {
         g.setColour(textFaint);
         g.setFont(font(13.0f));
         g.drawText("Play your mix and the reference to compare their tonal balance", area, juce::Justification::centred);
@@ -365,9 +381,9 @@ void TonalPanel::paint(juce::Graphics& g) {
     g.setColour(textDim);
     g.drawText("MIX vs REF", diff.reduced(6.0f, 2.0f), juce::Justification::topLeft);
 
-    if (data.mix.hasTonal && data.ref.hasTonal) {
-        const auto& m = avg ? data.mix.tonalAverage : data.mix.tonalLive;
-        const auto& rf = avg ? data.ref.tonalAverage : data.ref.tonalLive;
+    if (shownMix.valid && shownRef.valid) {
+        const auto& m = shownMix.values;
+        const auto& rf = shownRef.values;
         for (size_t b = 0; b < centres.size(); ++b) {
             const float d = juce::jlimit(-6.0f, 6.0f, m[b] - rf[b]);
             const float x0 = b == 0 ? xFor(centres[b]) : (xFor(centres[b - 1]) + xFor(centres[b])) * 0.5f;
