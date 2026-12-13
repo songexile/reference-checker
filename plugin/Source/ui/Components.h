@@ -56,12 +56,18 @@ public:
     void setData(const DisplayData& d);
     void paint(juce::Graphics&) override;
     void resized() override;
+    void mouseMove(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseExit(const juce::MouseEvent&) override;
     std::function<void(bool showAverage)> onModeChanged;
 
 private:
     juce::Rectangle<float> graphArea() const;
     juce::Rectangle<float> diffArea() const;
+    void updateHover(juce::Point<float> pos);
+    void drawHover(juce::Graphics& g, const std::function<float(float)>& xFor, const std::function<float(float)>& yFor);
     DisplayData data;
+    float hoverX = -1.0f;  // mouse x over the graphs, or < 0 when the mouse is elsewhere
 
     // Curves as drawn: eased toward the latest analysis each frame so motion is smooth.
     using Bands = std::array<float, TonalAnalyser::numBands>;

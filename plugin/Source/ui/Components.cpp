@@ -394,6 +394,111 @@ void TonalPanel::paint(juce::Graphics& g) {
             g.fillRect(bar);
         }
     }
+
+    drawHover(g, xFor, yFor);
+}
+
+// ------------------------------------------------------------ hover readout
+
+namespace {
+constexpr float kMinHz = 20.0f, kMaxHz = 20000.0f;
+
+juce::String formatHz(float hz) {
+    if (hz >= 1000.0f) return juce::String(hz / 1000.0f, hz >= 10000.0f ? 1 : 2) + " kHz";
+    return juce::String(juce::roundToInt(hz)) + " Hz";
+}
+}  // namespace
+
+void TonalPanel::mouseMove(const juce::MouseEvent& e) { updateHover(e.position); }
+void TonalPanel::mouseDrag(const juce::MouseEvent& e) { updateHover(e.position); }
+void TonalPanel::mouseExit(const juce::MouseEvent&) { updateHover({-1.0f, -1.0f}); }
+
+void TonalPanel::updateHover(juce::Point<float> pos) {
+    const auto area = graphArea();
+    const auto both = area.getUnion(diffArea());
+    const float x = both.contains(pos) ? juce::jlimit(area.getX(), area.getRight(), pos.x) : -1.0f;
+    if (x != hoverX) {
+        hoverX = x;
+        repaint();
+    }
+}
+
+void TonalPanel::drawHover(juce::Graphics& g, const std::function<float(float)>& xFor,
+                           const std::function<float(float)>& yFor) {
+    if (hoverX < 0.0f) return;
+    const auto area = graphArea();
+    const auto diff = diffArea();
+
+    // Frequency under the cursor, and the 1/3-octave band it falls in.
+    const float hz = kMinHz * std::pow(kMaxHz / kMinHz, (hoverX - area.getX()) / area.getWidth());
+    const auto& centres = TonalAnalyser::bandCentres;
+    size_t band = 0;
+    for (size_t b = 1; b < centres.size(); ++b)
+        if (std::abs(std::log(hz / centres[b])) < std::abs(std::log(hz / centres[band]))) band = b;
+
+    // Cursor line, and the band it reads from.
+    const float bx = xFor(centres[band]);
+    const float halfBand = (xFor(centres[band] * 1.122f) - xFor(centres[band] / 1.122f)) * 0.5f;
+    g.setColour(text.withAlpha(0.06f));
+    g.fillRect(juce::Rectangle<float>(bx - halfBand, area.getY(), halfBand * 2.0f, diff.getBottom() - area.getY()));
+    g.setColour(text.withAlpha(0.45f));
+    g.drawVerticalLine(juce::roundToInt(hoverX), area.getY(), diff.getBottom());
+
+    const bool hasMix = shownMix.valid, hasRef = shownRef.valid;
+    auto dot = [&](const ShownCurve& c, juce::Colour col) {
+        const float y = yFor(c.values[band]);
+        g.setColour(background);
+        g.fillEllipse(bx - 5.0f, y - 5.0f, 10.0f, 10.0f);
+        g.setColour(col);
+        g.fillEllipse(bx - 3.5f, y - 3.5f, 7.0f, 7.0f);
+    };
+    if (hasRef) dot(shownRef, reference);
+    if (hasMix) dot(shownMix, mix);
+
+    // Readout box.
+    juce::StringArray lines;
+    juce::Array<juce::Colour> colours;
+    lines.add(formatHz(hz));
+    colours.add(text);
+    if (hasMix) {
+        lines.add("Mix  " + juce::String(shownMix.values[band], 1) + " dB");
+        colours.add(mix);
+    }
+    if (hasRef) {
+        lines.add("Ref  " + juce::String(shownRef.values[band], 1) + " dB");
+        colours.add(reference);
+    }
+    if (hasMix && hasRef) {
+        const float d = shownMix.values[band] - shownRef.values[band];
+        if (std::abs(d) < 1.0f) {
+            lines.add("Matches the reference");
+            colours.add(textDim);
+        } else {
+            lines.add((d < 0 ? "Boost ~" : "Cut ~") + juce::String(std::abs(d), 1) + " dB around " +
+                      formatHz(centres[band]));
+            colours.add(d < 0 ? reference : mix);
+        }
+    }
+
+    const juce::Font headFont{font(13.0f, true)}, bodyFont{font(12.0f)};
+    float w = 0;
+    for (int i = 0; i < lines.size(); ++i)
+        w = juce::jmax(w, juce::GlyphArrangement::getStringWidth(i == 0 ? headFont : bodyFont, lines[i]));
+    const float lineH = 17.0f, boxW = w + 20.0f, boxH = lines.size() * lineH + 10.0f;
+    float boxX = hoverX + 14.0f;
+    if (boxX + boxW > area.getRight()) boxX = hoverX - 14.0f - boxW;
+    auto box = juce::Rectangle<float>(boxX, area.getY() + 6.0f, boxW, boxH);
+
+    g.setColour(background.withAlpha(0.92f));
+    g.fillRoundedRectangle(box, 6.0f);
+    g.setColour(textFaint.withAlpha(0.6f));
+    g.drawRoundedRectangle(box, 6.0f, 1.0f);
+    auto textArea = box.reduced(10.0f, 5.0f);
+    for (int i = 0; i < lines.size(); ++i) {
+        g.setFont(i == 0 ? headFont : bodyFont);
+        g.setColour(colours[i]);
+        g.drawText(lines[i], textArea.removeFromTop(lineH), juce::Justification::centredLeft);
+    }
 }
 
 }  // namespace rc

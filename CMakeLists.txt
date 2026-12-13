@@ -57,6 +57,19 @@ target_compile_definitions(DspTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 target_link_libraries(DspTests PRIVATE juce::juce_dsp juce::juce_audio_basics
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
+# Renders UI panels to PNG with made-up data: build\<config>\UiSnapshot_artefacts\<config>\UiSnapshot.exe <folder>
+juce_add_console_app(UiSnapshot PRODUCT_NAME "UiSnapshot")
+target_sources(UiSnapshot PRIVATE
+    tests/UiSnapshot.cpp
+    plugin/Source/ui/Components.cpp
+    plugin/Source/dsp/LoudnessMeter.cpp
+    plugin/Source/dsp/TonalAnalyser.cpp
+    plugin/Source/dsp/Analyser.cpp)
+target_include_directories(UiSnapshot PRIVATE plugin/Source)
+target_compile_definitions(UiSnapshot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(UiSnapshot PRIVATE juce::juce_audio_processors juce::juce_dsp
+    PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+
 target_link_libraries(ReferenceChecker
     PRIVATE
         juce::juce_audio_utils
